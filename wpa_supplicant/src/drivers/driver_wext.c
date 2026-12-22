@@ -1133,7 +1133,7 @@ int wpa_driver_wext_scan(void *priv, const u8 *ssid, size_t ssid_len)
 {
 	struct wpa_driver_wext_data *drv = priv;
 	struct iwreq iwr;
-	int ret = 0;
+	int ret = 0, flags;
 	struct iw_scan_req req;
 #ifdef ANDROID
 	struct wpa_supplicant *wpa_s = (struct wpa_supplicant *)(drv->ctx);
@@ -1144,6 +1144,11 @@ int wpa_driver_wext_scan(void *priv, const u8 *ssid, size_t ssid_len)
 		wpa_printf(MSG_DEBUG, "%s: too long SSID (%lu)",
 			   __FUNCTION__, (unsigned long) ssid_len);
 		return -1;
+	}
+
+	if (wpa_driver_wext_get_ifflags(drv, &flags) == 0 &&
+	    !(flags & IFF_UP)) {
+		wpa_driver_wext_set_ifflags(drv, flags | IFF_UP);
 	}
 
 	os_memset(&iwr, 0, sizeof(iwr));
@@ -2084,6 +2089,8 @@ static void wpa_driver_wext_disconnect(struct wpa_driver_wext_data *drv)
 		for (i = 0; i < 32; i++)
 			ssid[i] = rand() & 0xFF;
 		wpa_driver_wext_set_ssid(drv, ssid, 32);
+#else
+		wpa_driver_wext_set_ssid(drv, (const u8 *)"", 0);
 #endif
 	}
 }
@@ -2310,10 +2317,10 @@ int wpa_driver_wext_associate(void *priv,
 #endif /* CONFIG_IEEE80211W */
 	if (params->freq && wpa_driver_wext_set_freq(drv, params->freq) < 0)
 		ret = -1;
-	if (wpa_driver_wext_set_ssid(drv, params->ssid, params->ssid_len) < 0)
-		ret = -1;
 	if (params->bssid &&
 	    wpa_driver_wext_set_bssid(drv, params->bssid) < 0)
+		ret = -1;
+	if (wpa_driver_wext_set_ssid(drv, params->ssid, params->ssid_len) < 0)
 		ret = -1;
 
 	return ret;
