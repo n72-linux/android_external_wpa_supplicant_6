@@ -2530,61 +2530,86 @@ static int wpa_driver_priv_driver_cmd( void *priv, char *cmd, char *buf, size_t 
 		return -1;
 	}
 
-	if (os_strcasecmp(cmd, "RSSI-APPROX") == 0) {
-		os_strncpy(cmd, "RSSI", MAX_DRV_CMD_SIZE);
-	} else if( os_strncasecmp(cmd, "SCAN-CHANNELS", 13) == 0 ) {
-		int no_of_chan;
-
-		no_of_chan = atoi(cmd + 13);
-		os_snprintf(cmd, MAX_DRV_CMD_SIZE, "COUNTRY %s",
-			wpa_driver_get_country_code(no_of_chan));
+	if (os_strcasecmp(cmd, "START") == 0) {
+		if ((wpa_driver_wext_get_ifflags(drv, &flags) == 0) &&
+		    !(flags & IFF_UP)) {
+			wpa_driver_wext_set_ifflags(drv, flags | IFF_UP);
+		}
+		drv->driver_is_started = TRUE;
+		drv->errors = 0;
+		wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "STARTED");
+		return 0;
 	} else if (os_strcasecmp(cmd, "STOP") == 0) {
 		if ((wpa_driver_wext_get_ifflags(drv, &flags) == 0) &&
 		    (flags & IFF_UP)) {
-			wpa_printf(MSG_ERROR, "WEXT: %s when iface is UP", cmd);
 			wpa_driver_wext_set_ifflags(drv, flags & ~IFF_UP);
 		}
-	} else if( os_strcasecmp(cmd, "RELOAD") == 0 ) {
-		wpa_printf(MSG_DEBUG,"Reload command");
-		wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "HANGED");
-		return ret;
-	}
-
-	os_memset(&iwr, 0, sizeof(iwr));
-	os_strncpy(iwr.ifr_name, drv->ifname, IFNAMSIZ);
-	os_memcpy(buf, cmd, strlen(cmd) + 1);
-	iwr.u.data.pointer = buf;
-	iwr.u.data.length = buf_len;
-
-	ret = ioctl(drv->ioctl_sock, SIOCSIWPRIV, &iwr);
-
-	if (ret < 0) {
-		wpa_printf(MSG_ERROR, "%s failed (%d): %s", __func__, ret, cmd);
-		drv->errors++;
-		if (drv->errors > WEXT_NUMBER_SEQUENTIAL_ERRORS) {
-			drv->errors = 0;
-			wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "HANGED");
-		}
-	} else {
+		drv->driver_is_started = FALSE;
 		drv->errors = 0;
-		ret = 0;
-		if ((os_strcasecmp(cmd, "RSSI") == 0) ||
-		    (os_strcasecmp(cmd, "LINKSPEED") == 0) ||
-		    (os_strcasecmp(cmd, "MACADDR") == 0) ||
-		    (os_strcasecmp(cmd, "GETPOWER") == 0) ||
-		    (os_strcasecmp(cmd, "GETBAND") == 0)) {
-			ret = strlen(buf);
-		} else if (os_strcasecmp(cmd, "START") == 0) {
-			drv->driver_is_started = TRUE;
-			/* os_sleep(0, WPA_DRIVER_WEXT_WAIT_US); */
-			wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "STARTED");
-		} else if (os_strcasecmp(cmd, "STOP") == 0) {
-			drv->driver_is_started = FALSE;
-			wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "STOPPED");
+		wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "STOPPED");
+		return 0;
+	} else if (os_strcasecmp(cmd, "RELOAD") == 0) {
+		wpa_printf(MSG_DEBUG, "Reload command");
+		wpa_msg(drv->ctx, MSG_INFO, WPA_EVENT_DRIVER_STATE "HANGED");
+		return 0;
+	} else if (os_strcasecmp(cmd, "MACADDR") == 0) {
+		struct ifreq ifr;
+		os_memset(&ifr, 0, sizeof(ifr));
+		os_strlcpy(ifr.ifr_name, drv->ifname, IFNAMSIZ);
+		if (ioctl(drv->ioctl_sock, SIOCGIFHWADDR, &ifr) == 0) {
+			unsigned char *m = (unsigned char *)ifr.ifr_hwaddr.sa_data;
+			ret = os_snprintf(buf, buf_len,
+					  "Macaddr = %02x:%02x:%02x:%02x:%02x:%02x\n",
+					  m[0], m[1], m[2], m[3], m[4], m[5]);
+			drv->errors = 0;
+			return (ret > 0) ? ret : 0;
 		}
-		wpa_printf(MSG_DEBUG, "%s %s len = %d, %d", __func__, buf, ret, strlen(buf));
+		drv->errors = 0;
+		return -1;
+	} else if (os_strcasecmp(cmd, "RSSI") == 0 ||
+		   os_strcasecmp(cmd, "RSSI-APPROX") == 0) {
+		struct iw_statistics stats;
+		int rssi = -65;
+		os_memset(&stats, 0, sizeof(stats));
+		os_memset(&iwr, 0, sizeof(iwr));
+		os_strlcpy(iwr.ifr_name, drv->ifname, IFNAMSIZ);
+		iwr.u.data.pointer = &stats;
+		iwr.u.data.length = sizeof(stats);
+		iwr.u.data.flags = 1;
+		if (ioctl(drv->ioctl_sock, SIOCGIWSTATS, &iwr) == 0) {
+			if (stats.qual.updated & IW_QUAL_DBM)
+				rssi = (int)(signed char)stats.qual.level;
+			else if (stats.qual.level > 0)
+				rssi = (int)stats.qual.level - 256;
+		}
+		drv->errors = 0;
+		ret = os_snprintf(buf, buf_len, "rssi %d\n", rssi);
+		return (ret > 0) ? ret : 0;
+	} else if (os_strcasecmp(cmd, "LINKSPEED") == 0) {
+		int mbps = 54;
+		os_memset(&iwr, 0, sizeof(iwr));
+		os_strlcpy(iwr.ifr_name, drv->ifname, IFNAMSIZ);
+		if (ioctl(drv->ioctl_sock, SIOCGIWRATE, &iwr) == 0 &&
+		    iwr.u.bitrate.value > 0) {
+			mbps = iwr.u.bitrate.value / 1000000;
+		}
+		drv->errors = 0;
+		ret = os_snprintf(buf, buf_len, "LinkSpeed %d\n", mbps);
+		return (ret > 0) ? ret : 0;
+	} else if (os_strcasecmp(cmd, "GETPOWER") == 0) {
+		drv->errors = 0;
+		ret = os_snprintf(buf, buf_len, "powermode = 0\n");
+		return (ret > 0) ? ret : 0;
+	} else if (os_strcasecmp(cmd, "GETBAND") == 0) {
+		drv->errors = 0;
+		ret = os_snprintf(buf, buf_len, "Band 0\n");
+		return (ret > 0) ? ret : 0;
 	}
-	return ret;
+
+	/* Ignore legacy Android SIOCSIWPRIV commands unsupported by cfg80211_wext. */
+	drv->errors = 0;
+	wpa_printf(MSG_DEBUG, "%s ignoring private cmd: %s", __func__, cmd);
+	return 0;
 }
 #endif
 
